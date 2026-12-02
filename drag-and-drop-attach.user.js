@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Drag & Drop Attach
 // @namespace    https://github.com/digushok/drag-and-drop
-// @version      1.0.1
+// @version      1.1.0
 // @description  Перетаскивание и вставка (Ctrl+V) изображений/файлов на сайты, где их можно прикрепить только через окно выбора файла.
 // @author       digushok
 // @match        *://*/*
@@ -59,7 +59,14 @@
       toast(`Вставка из буфера: ${pasteEnabled ? 'включена' : 'выключена'}`);
       buildMenu();
     }));
+    menuIds.push(GM_registerMenuCommand(`WebP → JPEG: ${webpToJpeg ? 'вкл' : 'выкл'} (сменить)`, () => {
+      webpToJpeg = !webpToJpeg;
+      setVal('webpToJpeg', webpToJpeg);
+      toast(`Конвертация WebP → JPEG: ${webpToJpeg ? 'включена' : 'выключена'}`);
+      buildMenu();
+    }));
   }
+  let webpToJpeg = getVal('webpToJpeg', true);
   buildMenu();
 
   // ---------------------------------------------------------------- утилиты
@@ -164,6 +171,33 @@
       if (a.endsWith('/*')) return type.startsWith(a.slice(0, -1));
       return type === a;
     });
+  }
+
+  // WebP → JPEG (многие сайты не принимают WebP). Прозрачность заливается белым,
+  // анимированный WebP превращается в статичный кадр. При ошибке остаётся оригинал.
+  const isWebp = (f) => /^image\/webp$/i.test(f.type || '') || /\.webp$/i.test(f.name || '');
+
+  async function webpFileToJpeg(file) {
+    const bmp = await createImageBitmap(file);
+    const c = document.createElement('canvas');
+    c.width = bmp.width;
+    c.height = bmp.height;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.drawImage(bmp, 0, 0);
+    if (bmp.close) bmp.close();
+    const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('toBlob'))), 'image/jpeg', 0.92));
+    const name = (file.name || 'image').replace(/\.webp$/i, '') + '.jpg';
+    return new File([blob], name, { type: 'image/jpeg', lastModified: file.lastModified || Date.now() });
+  }
+
+  async function convertFiles(files) {
+    if (!webpToJpeg || !files.some(isWebp)) return files;
+    return Promise.all(files.map(async (f) => {
+      if (!isWebp(f)) return f;
+      try { return await webpFileToJpeg(f); } catch { return f; }
+    }));
   }
 
   function pickFiles(input, files) {
@@ -443,6 +477,7 @@
       }
     }
     if (!list.length) return;
+    list = await convertFiles(list);
 
     if (target && target.isConnected) {
       const { list: chosen, note } = pickFiles(target, list);
