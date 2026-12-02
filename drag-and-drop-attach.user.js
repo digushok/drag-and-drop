@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Drag & Drop Attach
 // @namespace    https://github.com/digushok/drag-and-drop
-// @version      1.1.0
+// @version      1.2.0
 // @description  Перетаскивание и вставка (Ctrl+V) изображений/файлов на сайты, где их можно прикрепить только через окно выбора файла.
 // @author       digushok
 // @match        *://*/*
@@ -59,10 +59,10 @@
       toast(`Вставка из буфера: ${pasteEnabled ? 'включена' : 'выключена'}`);
       buildMenu();
     }));
-    menuIds.push(GM_registerMenuCommand(`WebP → JPEG: ${webpToJpeg ? 'вкл' : 'выкл'} (сменить)`, () => {
+    menuIds.push(GM_registerMenuCommand(`WebP/AVIF → JPEG: ${webpToJpeg ? 'вкл' : 'выкл'} (сменить)`, () => {
       webpToJpeg = !webpToJpeg;
       setVal('webpToJpeg', webpToJpeg);
-      toast(`Конвертация WebP → JPEG: ${webpToJpeg ? 'включена' : 'выключена'}`);
+      toast(`Конвертация WebP/AVIF → JPEG: ${webpToJpeg ? 'включена' : 'выключена'}`);
       buildMenu();
     }));
   }
@@ -175,9 +175,41 @@
 
   // WebP → JPEG (многие сайты не принимают WebP). Прозрачность заливается белым,
   // анимированный WebP превращается в статичный кадр. При ошибке остаётся оригинал.
-  const isWebp = (f) => /^image\/webp$/i.test(f.type || '') || /\.webp$/i.test(f.name || '');
+  // Реальный тип определяем по первым байтам: Ozon и другие CDN отдают WebP/AVIF
+  // по ссылкам, оканчивающимся на .jpg/.jpeg, и браузер подписывает такой файл как JPEG.
+  async function sniffType(blob) {
+    const b = new Uint8Array(await blob.slice(0, 16).arrayBuffer());
+    const str = (from, to) => String.fromCharCode(...b.slice(from, to));
+    if (str(0, 4) === 'RIFF' && str(8, 12) === 'WEBP') return 'image/webp';
+    if (str(4, 8) === 'ftyp' && /^avi[fs]$/.test(str(8, 12))) return 'image/avif';
+    if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+    if (b[0] === 0x89 && str(1, 4) === 'PNG') return 'image/png';
+    if (str(0, 4) === 'GIF8') return 'image/gif';
+    return '';
+  }
 
-  async function webpFileToJpeg(file) {
+  const IMG_EXT_RE = /\.(jpe?g|jfif|png|gif|webp|avif|bmp)$/i;
+  function withExt(name, ext) {
+    return (name || 'image').replace(IMG_EXT_RE, '') + '.' + ext;
+  }
+
+  // Исправляет тип и расширение, если они не совпадают с содержимым.
+  async function normalizeFile(file) {
+    let real = '';
+    try { real = await sniffType(file); } catch { return file; }
+    if (!real) return file;
+    const ext = MIME_EXT[real];
+    const m = IMG_EXT_RE.exec(file.name || '');
+    const extOk = m && (m[1].toLowerCase() === ext || (ext === 'jpg' && /^(jpe?g|jfif)$/i.test(m[1])));
+    if (real === (file.type || '').toLowerCase() && extOk) return file;
+    return new File([file], extOk ? file.name : withExt(file.name, ext), { type: real, lastModified: file.lastModified || Date.now() });
+  }
+
+  // WebP/AVIF → JPEG (многие сайты их не принимают). Прозрачность заливается белым,
+  // анимация превращается в статичный кадр. При ошибке остаётся оригинал.
+  const needsJpeg = (f) => /^image\/(webp|avif)$/i.test(f.type || '');
+
+  async function toJpeg(file) {
     const bmp = await createImageBitmap(file);
     const c = document.createElement('canvas');
     c.width = bmp.width;
@@ -188,15 +220,14 @@
     ctx.drawImage(bmp, 0, 0);
     if (bmp.close) bmp.close();
     const blob = await new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('toBlob'))), 'image/jpeg', 0.92));
-    const name = (file.name || 'image').replace(/\.webp$/i, '') + '.jpg';
-    return new File([blob], name, { type: 'image/jpeg', lastModified: file.lastModified || Date.now() });
+    return new File([blob], withExt(file.name, 'jpg'), { type: 'image/jpeg', lastModified: file.lastModified || Date.now() });
   }
 
   async function convertFiles(files) {
-    if (!webpToJpeg || !files.some(isWebp)) return files;
     return Promise.all(files.map(async (f) => {
-      if (!isWebp(f)) return f;
-      try { return await webpFileToJpeg(f); } catch { return f; }
+      const n = await normalizeFile(f);
+      if (!webpToJpeg || !needsJpeg(n)) return n;
+      try { return await toJpeg(n); } catch { return n; }
     }));
   }
 
@@ -252,6 +283,7 @@
         method: 'GET',
         url,
         responseType: 'blob',
+        headers: { Accept: 'image/jpeg,image/png,image/*;q=0.8,*/*;q=0.5' },
         anonymous: false,
         onload: (r) => {
           if (r.status < 200 || r.status >= 300) return reject(new Error('HTTP ' + r.status));
@@ -282,12 +314,35 @@
     return new File([res.blob], fileNameFor(url, type), { type });
   }
 
+  // Самый крупный вариант из srcset ("url 2x, url 800w").
+  function bestFromSrcset(srcset) {
+    let best = null, bestScore = -1;
+    for (const part of (srcset || '').split(/,\s+/)) {
+      const [u, d] = part.trim().split(/\s+/);
+      if (!u) continue;
+      const score = d ? parseFloat(d) * (/w$/i.test(d) ? 1 : 1000) : 1;
+      if (score > bestScore) { bestScore = score; best = u; }
+    }
+    return best;
+  }
+
   function urlsFromDrop(uriList, html) {
     const urls = [];
     if (html) {
       try {
         const doc = new DOMParser().parseFromString(html, 'text/html');
-        doc.querySelectorAll('img[src]').forEach((img) => urls.push(img.getAttribute('src')));
+        doc.querySelectorAll('img').forEach((img) => {
+          const cands = [
+            bestFromSrcset(img.getAttribute('srcset')),
+            img.getAttribute('data-src'),
+            bestFromSrcset(img.getAttribute('data-srcset')),
+            img.getAttribute('src'),
+          ];
+          for (const u of cands) {
+            // пропускаем крошечные заглушки ленивой подгрузки
+            if (u && !(u.startsWith('data:') && u.length < 300)) urls.push(u);
+          }
+        });
       } catch { /* ignore */ }
     }
     if (uriList) {
