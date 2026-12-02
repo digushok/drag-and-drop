@@ -1,0 +1,8 @@
+<!doctype html><meta charset="utf-8"><title>DnD test</title>
+<body style="font-family:sans-serif;height:1500px">
+<div id="a" style="border:1px solid;padding:20px;margin:20px">A: <input type="file" id="fa" accept="image/*"><span id="ra"></span></div>
+<div id="b" style="border:1px solid;padding:20px;margin:20px;margin-top:400px">B: <label for="fb" style="padding:10px;background:#ddd">Прикрепить</label><input type="file" id="fb" hidden multiple><span id="rb"></span></div>
+<script>
+fa.onchange=()=>ra.textContent=[...fa.files].map(f=>f.name+':'+f.size).join(',');
+fb.addEventListener('change',()=>rb.textContent=[...fb.files].map(f=>f.name).join(','));
+</script></body>
