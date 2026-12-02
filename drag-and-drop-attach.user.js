@@ -1,26 +1,23 @@
 // ==UserScript==
 // @name         Drag & Drop Attach
 // @namespace    https://github.com/digushok/drag-and-drop
-// @version      1.0.0
+// @version      1.0.1
 // @description  Перетаскивание и вставка (Ctrl+V) изображений/файлов на сайты, где их можно прикрепить только через окно выбора файла.
 // @author       digushok
 // @match        *://*/*
 // @run-at       document-start
 // @sandbox      JavaScript
-// @inject-into  page
 // @grant        GM_xmlhttpRequest
 // @grant        GM_getValue
 // @grant        GM_setValue
 // @grant        GM_registerMenuCommand
 // @grant        GM_unregisterMenuCommand
 // @connect      *
-// @noframes     false
 // ==/UserScript==
 
 (function () {
   'use strict';
 
-  // Скрипт должен работать в контексте страницы (@sandbox JavaScript / @inject-into page),
   // чтобы перехватывать input.click() сайта. На всякий случай берём настоящий window.
   const W = typeof unsafeWindow !== 'undefined' ? unsafeWindow : window;
   if (W.__dndAttachLoaded) return;
